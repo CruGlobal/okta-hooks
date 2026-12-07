@@ -6,6 +6,8 @@ import rollbar from '../../config/rollbar.js'
 import { includes } from 'lodash'
 import redactError from '../../utils/redact-error.js'
 
+export const EVENTS_FLUSH_MS = 1500
+
 export const handler = async (lambdaEvent: ALBEvent): Promise<ALBResult> => {
   try {
     const sns = new SNSClient({ region: 'us-east-1' })
@@ -30,7 +32,8 @@ export const handler = async (lambdaEvent: ALBEvent): Promise<ALBResult> => {
     // Strip credentials before anything serialises this error. The report gets no
     // extra data: the event carries Okta's request and users' profiles.
     rollbar.error('events hook Error', redactError(error) as Error)
-    await rollbar.flush()
+    // Okta waits 3 s for an event hook, so the 500 must go out before that.
+    await rollbar.flush(EVENTS_FLUSH_MS)
     // Return 500 to okta to allow it to retry
     return new HookResponse({ statusCode: 500 }).toALBResponse()
   }

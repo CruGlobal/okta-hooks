@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { handler } from '@/handlers/alb/events.js'
+import { EVENTS_FLUSH_MS, handler } from '@/handlers/alb/events.js'
 import rollbar from '@/config/rollbar.js'
 import { mockSNSSend, PublishCommand } from '../../mocks/aws-sdk-v3.js'
 import { settlesBeforeFlush } from '../../mocks/rollbar.js'
@@ -75,6 +75,9 @@ describe('events hook', () => {
     // No extra data: the event carries Okta's request and users' profiles.
     expect(rollbar.error).toHaveBeenCalledExactlyOnceWith('events hook Error', expect.any(Error))
     expect(rollbar.flush).toHaveBeenCalledAfter(vi.mocked(rollbar.error))
+    // Under the 3 s Okta waits for an event hook.
+    expect(rollbar.flush).toHaveBeenCalledWith(EVENTS_FLUSH_MS)
+    expect(EVENTS_FLUSH_MS).toBeLessThan(3000)
     const event = JSON.parse(deleted.body).data.events[0]
     expect(PublishCommand).toHaveBeenCalledWith({
       TargetArn: 'sns_okta_target_arn',
