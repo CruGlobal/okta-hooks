@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { handler } from '@/handlers/sns/user-lifecycle-status-change.js'
 import rollbar from '@/config/rollbar.js'
+import { settlesBeforeFlush } from '../../mocks/rollbar.js'
 import { mockGetUser, mockUpdateUser } from '../../mocks/okta-sdk-nodejs.js'
 
 import deactivateEvent from '../../fixtures/sns/user-lifecycle-deactivate.json'
@@ -69,7 +70,25 @@ describe('status change handler', () => {
   it('should send error to rollbar', async () => {
     mockGetUser.mockRejectedValue(new Error('Ohh noes!!'))
     await expect(handler(deactivateEvent as any)).rejects.toThrow('Ohh noes!!')
-    expect(rollbar.error).toHaveBeenCalled()
+    // Plain fields, not the event, which carries the person's profile.
+    expect(rollbar.error).toHaveBeenCalledExactlyOnceWith(
+      'status-change Error',
+      expect.any(Error),
+      { oktaUserId: '00uo1red47olcenOx0h7', eventType: 'user.lifecycle.deactivate' }
+    )
+    expect(rollbar.flush).toHaveBeenCalledAfter(vi.mocked(rollbar.error))
+  })
+
+  it('should wait for the error report to send before it rethrows', async () => {
+    mockGetUser.mockRejectedValue(new Error('Ohh noes!!'))
+    expect(await settlesBeforeFlush(() => handler(deactivateEvent as any))).toBe(false)
+  })
+
+  it('should flush on success too, for a report Global Registry made on the way', async () => {
+    mockGetUser.mockResolvedValue({ status: 'ACTIVE', profile: {} })
+    mockCreateOrUpdateProfile.mockResolvedValue(false)
+    expect(await settlesBeforeFlush(() => handler(reactivateEvent as any))).toBe(false)
+    expect(mockCreateOrUpdateProfile).toHaveBeenCalled()
   })
 
   it('should skip a user Okta has already deleted', async () => {

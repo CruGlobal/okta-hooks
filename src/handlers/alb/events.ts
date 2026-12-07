@@ -27,9 +27,10 @@ export const handler = async (lambdaEvent: ALBEvent): Promise<ALBResult> => {
     )
     return new HookResponse({ statusCode: 204 }).toALBResponse()
   } catch (error) {
-    // Strip credentials before anything serialises this error: the rethrow below
-    // reaches the Lambda runtime's log line, which the Datadog extension ships.
-    await rollbar.error('events hook Error', redactError(error) as Error, { lambdaEvent })
+    // Strip credentials before anything serialises this error. The report gets no
+    // extra data: the event carries Okta's request and users' profiles.
+    rollbar.error('events hook Error', redactError(error) as Error)
+    await rollbar.flush()
     // Return 500 to okta to allow it to retry
     return new HookResponse({ statusCode: 500 }).toALBResponse()
   }

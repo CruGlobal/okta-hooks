@@ -18,8 +18,13 @@ export const handler = async (lambdaEvent: SNSEvent): Promise<void> => {
     process.env.GLOBAL_REGISTRY_URL!,
     okta
   )
+  // Reported with an error instead of the event, which carries the person's profile.
+  let oktaUserId: string | undefined
+  let eventType: string | undefined
   try {
     const event = new OktaEvent(lambdaEvent.Records[0].Sns.Message)
+    oktaUserId = event.userId
+    eventType = event.eventType
     const user = await okta.userApi.getUser({ userId: event.userId! }).catch((error: unknown) => {
       if (isOktaUserNotFound(error)) return undefined
       throw error
@@ -41,7 +46,11 @@ export const handler = async (lambdaEvent: SNSEvent): Promise<void> => {
   } catch (error) {
     // Strip credentials before anything serialises this error: the rethrow below
     // reaches the Lambda runtime's log line, which the Datadog extension ships.
-    await rollbar.error('status-change Error', redactError(error) as Error, { lambdaEvent })
+    rollbar.error('status-change Error', redactError(error) as Error, { oktaUserId, eventType })
     throw error
+  } finally {
+    // Sends this error, or one Global Registry reported on the way, before Lambda
+    // freezes the process.
+    await rollbar.flush()
   }
 }

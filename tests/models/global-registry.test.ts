@@ -441,7 +441,11 @@ describe('GlobalRegistry', () => {
       const gr = new GlobalRegistry('token', 'https://example.com', okta)
 
       await expect(gr.clearStaleOktaEmployeeId(entity)).resolves.toBeUndefined()
-      expect(rollbar.error).toHaveBeenCalled()
+      expect(rollbar.error).toHaveBeenCalledExactlyOnceWith(
+        'resolveAccountNumberCollision: failed to clear stale Okta usEmployeeId',
+        expect.any(Error),
+        { theKeyGuid: 'STALE-GUID' }
+      )
     })
 
     it('does nothing when the entity has no client_integration_id', async () => {

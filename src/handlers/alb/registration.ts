@@ -35,9 +35,9 @@ const CHECK_UNAVAILABLE_ERRORS = new Map([
 const DEFAULT_CHECK_UNAVAILABLE_ERROR = "We couldn't finish creating your account. Please try again in a few minutes. If the problem continues, contact help@checkmyokta.com."
 
 // Okta waits at most 3 s for this hook, then refuses the sign-up with its own generic
-// error. The lookup gets 1.5 s and the Rollbar report at most 0.5 s, so the hook
-// answers in about 2 s even when DynamoDB and Rollbar both hang. Exported for the
-// time budget tests.
+// error. The lookup gets 1.5 s and the error report (Flightdeck, through the Rollbar
+// SDK) at most 0.5 s, so the hook answers in about 2 s even when DynamoDB and
+// Flightdeck both hang. Exported for the time budget tests.
 export const CHECK_TIMEOUT_MS = 1500
 export const ROLLBAR_WAIT_MS = 500
 
@@ -55,19 +55,6 @@ const withTimeout = async <T>(promise: Promise<T>, ms: number): Promise<T> => {
         timer = setTimeout(() => reject(new Error(`Restricted domain check timed out after ${ms} ms`)), ms)
       })
     ])
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-// Waits for `promise` for at most `ms`, and never throws: reporting a failure must
-// not stop the hook from answering.
-const waitAtMost = async (promise: Promise<unknown>, ms: number): Promise<void> => {
-  let timer: NodeJS.Timeout | undefined
-  try {
-    await Promise.race([promise, new Promise((resolve) => { timer = setTimeout(resolve, ms) })])
-  } catch {
-    /* the report failed; the answer still goes out */
   } finally {
     clearTimeout(timer)
   }
@@ -114,15 +101,22 @@ export const handler = async (lambdaEvent: ALBEvent): Promise<ALBResult> => {
     // Any failure refuses the sign-up with a "try again" error rather than let it
     // through unchecked. The log line feeds the Datadog monitor, and the error name
     // (an AWS SDK exception name, for example) tells the failures apart. Credentials
-    // are stripped first, before the log line or Rollbar serialises the error.
+    // are stripped first, before the log line or the error report serialises the error.
     const redacted = redactError(error)
     console.error(JSON.stringify({
       event: 'restricted_domain_check_failed',
       name: errorName(redacted),
       error: errorMessage(redacted)
     }))
-    // The Rollbar wrapper resolves only on Rollbar's callback, which may never come.
-    await waitAtMost(rollbar.error('registration hook Error', redacted as Error, { lambdaEvent }), ROLLBAR_WAIT_MS)
+    // The report gets no extra data: the event carries the person's profile and
+    // Okta's hook credentials. Reporting must never stop the hook from answering,
+    // and the flush gives up after ROLLBAR_WAIT_MS.
+    try {
+      rollbar.error('registration hook Error', redacted as Error)
+      await rollbar.flush(ROLLBAR_WAIT_MS)
+    } catch {
+      /* the report failed; the answer still goes out */
+    }
     return checkUnavailableResponse(allowedLocale(lambdaEvent?.headers?.['x-cru-locale']))
   }
 }

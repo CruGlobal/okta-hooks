@@ -3,6 +3,7 @@ import { handler } from '@/handlers/schedule/sync-restricted-domains.js'
 import RestrictedDomains from '@/models/restricted-domains.js'
 import pool from '@/config/db.js'
 import rollbar from '@/config/rollbar.js'
+import { settlesBeforeFlush } from '../../mocks/rollbar.js'
 import type { ScheduledEvent } from 'aws-lambda'
 
 vi.mock('@/config/rollbar.js')
@@ -50,6 +51,19 @@ describe('sync-restricted-domains handler', () => {
   it('sends errors to rollbar and rethrows', async () => {
     mockSyncDomainsFromMmd.mockRejectedValue(new Error('Ohh noes!!'))
     await expect(handler({} as ScheduledEvent)).rejects.toThrow('Ohh noes!!')
-    expect(rollbar.error).toHaveBeenCalled()
+    expect(rollbar.error)
+      .toHaveBeenCalledExactlyOnceWith('import-restricted-domains Error', expect.any(Error), { allowLargeDelete: false })
+    expect(rollbar.flush).toHaveBeenCalledAfter(vi.mocked(rollbar.error))
+  })
+
+  it('reports whether the failed run allowed a large delete', async () => {
+    mockSyncDomainsFromMmd.mockRejectedValue(new Error('Ohh noes!!'))
+    await expect(handler({ allowLargeDelete: true } as unknown as ScheduledEvent)).rejects.toThrow('Ohh noes!!')
+    expect(rollbar.error).toHaveBeenCalledWith('import-restricted-domains Error', expect.any(Error), { allowLargeDelete: true })
+  })
+
+  it('waits for the error report to send before it rethrows', async () => {
+    mockSyncDomainsFromMmd.mockRejectedValue(new Error('Ohh noes!!'))
+    expect(await settlesBeforeFlush(() => handler({} as ScheduledEvent))).toBe(false)
   })
 })
