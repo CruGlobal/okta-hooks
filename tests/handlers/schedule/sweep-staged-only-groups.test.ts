@@ -257,6 +257,22 @@ describe('sweep-staged-only-groups handler', () => {
     })
   })
 
+  it('counts a 404 with no Okta error code as a failure', async () => {
+    setGroups({ 'group-a': [{ id: 'u1', status: 'ACTIVE' }] })
+    mockUnassignUserFromGroup.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { status: 404 }))
+    await expect(handler({} as any)).rejects.toThrow('1 failure')
+  })
+
+  it('counts a group Okta cannot find as a failure', async () => {
+    setGroups({ 'group-a': oktaError(404, 'E0000007') })
+    await expect(handler({} as any)).rejects.toThrow('1 failure')
+    expect(JSON.parse(logError.mock.calls[0][0] as string)).toMatchObject({
+      event: 'staged_only_group_sweep_failed',
+      groupId: 'group-a',
+      errorCode: 'E0000007'
+    })
+  })
+
   it('removes a member whose status is missing', async () => {
     setGroups({ 'group-a': [{ id: 'u1' }] })
     await handler({} as any)
