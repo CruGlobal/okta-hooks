@@ -39,6 +39,7 @@ npm run test tests/path/to/file.test.ts
 3. **Scheduled Handlers** (`schedule/`)
    - `sync-missing-okta-users.ts` - Re-syncs users missing Global Registry IDs (every 30 minutes)
    - `sync-restricted-domains.ts` - Refreshes the DynamoDB copy of restricted domains from MMD Postgres (every 3 hours), with guards against emptying it
+   - `sweep-staged-only-groups.ts` - Removes every member that is not STAGED from each group in `OKTA_STAGED_ONLY_GROUP_IDS` (comma-separated). A service app may activate those groups' members, and Okta keeps a deactivated user's groups, so without the sweep that app could reactivate any account it ever activated. It lists a whole group before removing anyone, and one failed group or removal does not stop the rest; the run then throws so the Lambda error metric and Rollbar see it. Each removal logs `{"event":"staged_only_group_member_removed",...}` and each failure `{"event":"staged_only_group_sweep_failed",...}`
 
 **Models** (`src/models/`):
 - `HookResponse` - Builds Okta hook response format with ALB response conversion
