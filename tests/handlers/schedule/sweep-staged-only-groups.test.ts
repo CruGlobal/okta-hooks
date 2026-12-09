@@ -3,6 +3,7 @@ import { forEach } from 'lodash'
 import { handler } from '@/handlers/schedule/sweep-staged-only-groups.js'
 import { Client, mockListGroupUsers, mockUnassignUserFromGroup } from '../../mocks/okta-sdk-nodejs.js'
 import rollbar from '@/config/rollbar.js'
+import { settlesBeforeFlush } from '../../mocks/rollbar.js'
 
 vi.mock('@/config/rollbar.js')
 vi.mock('@okta/okta-sdk-nodejs', async () => {
@@ -48,12 +49,26 @@ describe('sweep-staged-only-groups handler', () => {
     logError.mockRestore()
   })
 
-  it('throws and reports to Rollbar when OKTA_STAGED_ONLY_GROUP_IDS is not set', async () => {
+  it('throws and reports the error when OKTA_STAGED_ONLY_GROUP_IDS is not set', async () => {
     vi.stubEnv('OKTA_STAGED_ONLY_GROUP_IDS', '')
     setGroups({})
     await expect(handler({} as any)).rejects.toThrow('OKTA_STAGED_ONLY_GROUP_IDS is not set')
     expect(mockListGroupUsers).not.toHaveBeenCalled()
-    expect(rollbar.error).toHaveBeenCalled()
+    expect(rollbar.error)
+      .toHaveBeenCalledExactlyOnceWith('sweep-staged-only-groups Error', expect.any(Error), { allowLargeRemoval: false })
+    expect(rollbar.flush).toHaveBeenCalledAfter(vi.mocked(rollbar.error))
+  })
+
+  it('reports whether the failed run allowed a large removal', async () => {
+    setGroups({ 'group-a': new Error('Ohh noes!!') })
+    await expect(handler({ allowLargeRemoval: true } as any)).rejects.toThrow('1 failure')
+    expect(rollbar.error)
+      .toHaveBeenCalledExactlyOnceWith('sweep-staged-only-groups Error', expect.any(Error), { allowLargeRemoval: true })
+  })
+
+  it('waits for the error report to send before it rethrows', async () => {
+    setGroups({ 'group-a': new Error('Ohh noes!!') })
+    expect(await settlesBeforeFlush(() => handler({} as any))).toBe(false)
   })
 
   it('throws when OKTA_STAGED_ONLY_GROUP_IDS is missing from the environment', async () => {
@@ -155,7 +170,7 @@ describe('sweep-staged-only-groups handler', () => {
     })
   })
 
-  it('keeps going after a removal fails, then throws and reports to Rollbar', async () => {
+  it('keeps going after a removal fails, then throws and reports the error', async () => {
     setGroups({
       'group-a': [
         { id: 'u1', status: 'ACTIVE' },

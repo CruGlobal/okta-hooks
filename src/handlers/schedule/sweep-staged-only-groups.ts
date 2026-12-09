@@ -31,14 +31,14 @@ const isOktaNotFound = (error: unknown): boolean => (error as OktaErrorFields | 
 
 export const handler = async (lambdaEvent: ScheduledEvent): Promise<void> => {
   const okta = new Client({ cacheMiddleware: null })
+  // A deliberate large removal is a one-off manual invoke with the event
+  // {"allowLargeRemoval": true}. The schedule never sets it.
+  const allowLargeRemoval = (lambdaEvent as { allowLargeRemoval?: unknown } | null)?.allowLargeRemoval === true
   try {
     const groupIds = parseGroupIds(process.env.OKTA_STAGED_ONLY_GROUP_IDS)
     if (groupIds.length === 0) {
       throw new Error('OKTA_STAGED_ONLY_GROUP_IDS is not set')
     }
-    // A deliberate large removal is a one-off manual invoke with the event
-    // {"allowLargeRemoval": true}. The schedule never sets it.
-    const allowLargeRemoval = (lambdaEvent as { allowLargeRemoval?: unknown } | null)?.allowLargeRemoval === true
 
     let failures = 0
     const logFailure = (groupId: string, userId: string | undefined, error: unknown): void => {
@@ -112,7 +112,8 @@ export const handler = async (lambdaEvent: ScheduledEvent): Promise<void> => {
   } catch (error) {
     // Strip credentials before anything serialises this error: the rethrow below
     // reaches the Lambda runtime's log line, which the Datadog extension ships.
-    await rollbar.error('sweep-staged-only-groups Error', redactError(error) as Error)
+    rollbar.error('sweep-staged-only-groups Error', redactError(error) as Error, { allowLargeRemoval })
+    await rollbar.flush()
     throw error
   }
 }
