@@ -20,9 +20,14 @@ export const mockGetUser = vi.fn()
 export const mockUpdateUser = vi.fn()
 export const mockListUsers = vi.fn()
 export const mockUnassignUserFromGroup = vi.fn()
+export const mockGetGroup = vi.fn()
 export const mockListGroupUsers = vi.fn(() => ({
   each: (fn: (user: MockUser) => boolean | void) => forEach(values.users, fn)
 }))
+
+export const DefaultRequestExecutor = vi.fn().mockImplementation(function (this: object, config?: object) {
+  Object.assign(this, { config })
+})
 
 export const Client = vi.fn().mockImplementation(function () {
   return {
@@ -32,6 +37,7 @@ export const Client = vi.fn().mockImplementation(function () {
       listUsers: mockListUsers
     },
     groupApi: {
+      getGroup: mockGetGroup,
       listGroupUsers: mockListGroupUsers,
       unassignUserFromGroup: mockUnassignUserFromGroup
     }
