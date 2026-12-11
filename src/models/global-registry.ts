@@ -238,8 +238,9 @@ class GlobalRegistry {
       }
     } catch (error) {
       // Best-effort: the GR collision is already resolved; only the ping-pong mitigation
-      // is deferred. Surface but do not block onboarding.
-      await rollbar.error(
+      // is deferred. Surface but do not block onboarding. The SNS handler that
+      // called this flushes the report before it returns.
+      rollbar.error(
         'resolveAccountNumberCollision: failed to clear stale Okta usEmployeeId',
         error as Error,
         { theKeyGuid }

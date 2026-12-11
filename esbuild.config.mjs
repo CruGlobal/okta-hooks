@@ -12,7 +12,8 @@ const handlerMap = {
   './src/handlers/sns/user-lifecycle-status-change.ts': 'status_change',
   './src/handlers/sns/user-account-update-profile.ts': 'update_profile',
   './src/handlers/schedule/sync-restricted-domains.ts': 'sync_restricted_domains',
-  './src/handlers/schedule/sync-missing-okta-users.ts': 'sync_missing_okta_users'
+  './src/handlers/schedule/sync-missing-okta-users.ts': 'sync_missing_okta_users',
+  './src/handlers/schedule/sweep-staged-only-groups.ts': 'sweep_staged_only_groups'
 }
 
 // Build each handler as a separate bundle with flat output

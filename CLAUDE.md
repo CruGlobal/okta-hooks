@@ -39,6 +39,7 @@ npm run test tests/path/to/file.test.ts
 3. **Scheduled Handlers** (`schedule/`)
    - `sync-missing-okta-users.ts` - Re-syncs users missing Global Registry IDs (every 30 minutes)
    - `sync-restricted-domains.ts` - Refreshes the DynamoDB copy of restricted domains from MMD Postgres (every 3 hours), with guards against emptying it
+   - `sweep-staged-only-groups.ts` - Removes every member that is not STAGED from each group in `OKTA_STAGED_ONLY_GROUP_IDS` (comma-separated), every 5 minutes. A service app may activate those groups' members, and Okta keeps a deactivated user's groups, so without the sweep that app could reactivate any account it ever activated. okta-hooks' Okta key is a super admin, so a wrong id could empty any group: the sweep reads each group first and sweeps it only when its name is one of the exact names in `STAGED_ONLY_GROUP_NAMES` (in the handler). A new staged-only group needs its name added there, through a PR, before its id goes in the list. It lists a whole group before removing anyone, one at a time. A group with more than 100 members to remove gets none removed, and the listing stops as soon as it passes 100 (a wrong group id would otherwise strip a real group and the apps it assigns); after checking it is the right group, invoke with the event `{"allowLargeRemoval": true}` (again if the run runs out of time before it finishes). The override lifts the limit for every group in the list, so check them all first. It never lifts the name check. A member Okta already deleted (E0000007 on the removal) counts as gone, not a failure; a group Okta cannot find, or one with any other name, is a failure and is never listed. Each Okta call has a 10 s timeout, 429 retries included. node-fetch applies it to the response headers and again to the body, so one call can take up to 20 s. Okta's rate-limit reset is often further off than that, so a 429 usually fails the call instead of waiting: a rate-limit burst shows up as failures, and the next run tries again. The sweep starts no Okta call with less than 30 s of the Lambda's time left, so the error report still goes out before the timeout: what it did not get to (groups not started or not listed, a listing cut short, members still to remove) counts as a failure. So the function's timeout must be well over 30 s: give it `timeout = 120` in cru-terraform, like the other schedules. One failed group or removal does not stop the rest; the run then throws so the Lambda error metric and Flightdeck see it. Each removal logs `{"event":"staged_only_group_member_removed",...}` and each failure `{"event":"staged_only_group_sweep_failed",...}` with Okta's `errorCode` and `errorId`
 
 **Models** (`src/models/`):
 - `HookResponse` - Builds Okta hook response format with ALB response conversion
@@ -77,7 +78,7 @@ refuses the sign-up with its own generic error
   as the contact if the problem continues, in English, fr_FR or pt_BR.
   It never fails open.
 - The hook answers in about 2 s in every path. The lookup times out after
-  1.5 s and the Rollbar report gets at most 0.5 s.
+  1.5 s and the flush of the error report gets at most 0.5 s.
 - Each failure logs one line,
   `{"event":"restricted_domain_check_failed","name":...,"error":...}`, with
   credentials redacted. The hook still returns 200, so the Lambda error metric
@@ -240,6 +241,48 @@ values landed correctly **in Okta**. If GR missed some, replay the migration
 manifest against GR directly. Flightdeck OKHOOKS-2 proposed a dead-letter queue
 for this and was **cancelled** — a one-off migration does not justify one.
 
+## Error reporting
+
+Errors go to Flightdeck (project OKHOOKS), not rollbar.com. Flightdeck speaks
+Rollbar's protocol, so the app uses the official
+[`rollbar`](https://www.npmjs.com/package/rollbar) SDK, set up in
+`src/config/rollbar.ts`. The Lambda Terraform module
+(`flightdeck = { project = "OKHOOKS", errors = true }` in cru-terraform
+`applications/okta-hooks/{stage,prod}`) sets these on every function in stage
+and production:
+
+| Variable               | What it is                                                        |
+| ---------------------- | ----------------------------------------------------------------- |
+| `ROLLBAR_ENDPOINT`     | Where to send errors (`https://flightdeck.cru.org/api/1/item/`)   |
+| `ROLLBAR_ACCESS_TOKEN` | The server token (an SSM parameter, loaded by the secrets wrapper) |
+| `ROLLBAR_CLIENT_TOKEN` | The browser token. Unused: this app has no browser part           |
+| `ENVIRONMENT`          | `staging` or `production`                                         |
+
+The code version is the git short hash that esbuild bakes in as
+`SOURCEMAP_VERSION`. `GIT_SHA` wins if an image ever sets it.
+
+These rules each come from a mistake that has already happened:
+
+- **Point the SDK at `ROLLBAR_ENDPOINT`.** Left on its default, the SDK sends
+  errors to rollbar.com, where nobody sees them.
+- **Fail closed.** No notifier is built unless the token and the endpoint are
+  both set. Locally and in CI they are absent, and that is normal: nothing is
+  reported and nothing warns about it.
+- **Flush before the handler returns, with a time limit.** `rollbar.error()`
+  only queues a report, and Lambda freezes the process once the handler
+  returns. So every handler that reports awaits `rollbar.flush()` first, before
+  it answers or rethrows: at most 5 s, or 0.5 s in the registration hook
+  (Okta's 3 s limit). The SDK's own wait has no time limit. The SNS handlers
+  flush on success too, because Global Registry can report a best-effort
+  failure on a run that succeeds.
+- **Never pass a raw Lambda event, request or API response (Okta, Global
+  Registry, MMD) as extra data.** They carry tokens and personal data. Pass
+  plain fields only, such as `oktaUserId`, `eventType`, `theKeyGuid` or
+  `allowLargeDelete`. Handlers pass errors through `redactError` first.
+- **Keep `captureUncaught` and `captureUnhandledRejections` off.** Every handler
+  catches and reports its own errors.
+- **Never build your own error reporter, and never commit a token.**
+
 ## Code Conventions
 
 - TypeScript with ES modules (`import`/`export`)
@@ -247,7 +290,7 @@ for this and was **cancelled** — a one-off migration does not justify one.
 - Test files in `tests/` directory mirroring `src/` structure as `*.test.ts`
 - Uses Vitest with globals enabled (no need to import `describe`, `it`, `expect`)
 - Path alias `@/` maps to `src/` directory
-- Rollbar for error tracking
+- Flightdeck for error tracking, through the Rollbar SDK (see "Error reporting")
 - Environment variables for all external configuration
 
 ## Build & Deployment

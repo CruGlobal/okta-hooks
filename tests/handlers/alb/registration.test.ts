@@ -6,10 +6,17 @@ import rollbar from '@/config/rollbar.js'
 import RestrictedDomains, { REFRESH_MARKER_KEY } from '@/models/restricted-domains.js'
 import { REDACTED } from '@/utils/redact-error.js'
 import { mockDynamoDBSend } from '../../mocks/aws-sdk-v3.js'
+import { settlesBeforeFlush } from '../../mocks/rollbar.js'
 
 import registrationEvent from '../../fixtures/alb/inline-registration.json'
 
 vi.mock('@/config/rollbar.js')
+
+const { flushErrors } = await vi.importActual<typeof import('@/config/rollbar.js')>('@/config/rollbar.js')
+// The real flush, against a notifier that never calls back, or one that has
+// nothing left to send.
+const hungFlush = (ms?: number) => flushErrors(ms, { wait: () => {} } as never)
+const quickFlush = (ms?: number) => flushErrors(ms, { wait: (callback: () => void) => callback() } as never)
 
 // Most tests stub RestrictedDomains.isRestricted. The ones under "with the real
 // lookup" run it against this mocked DynamoDB.
@@ -72,6 +79,7 @@ describe('registration hook', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     vi.mocked(rollbar.error).mockReset()
+    vi.mocked(rollbar.flush).mockReset()
     vi.spyOn(console, 'error').mockImplementation(() => {})
   })
 
@@ -207,8 +215,15 @@ describe('registration hook', () => {
         body: JSON.stringify(tryAgainBody())
       })
       expect(GUID.create).not.toHaveBeenCalled()
-      expect(rollbar.error)
-        .toHaveBeenCalledWith('registration hook Error', expect.any(Error), { lambdaEvent: registrationEvent })
+      // No extra data: the event carries the person's profile and Okta's hook credentials.
+      expect(rollbar.error).toHaveBeenCalledExactlyOnceWith('registration hook Error', expect.any(Error))
+      expect(rollbar.flush).toHaveBeenCalledExactlyOnceWith(ROLLBAR_WAIT_MS)
+      expect(rollbar.flush).toHaveBeenCalledAfter(vi.mocked(rollbar.error))
+    })
+
+    it('should wait for the error report to send before answering', async () => {
+      vi.spyOn(RestrictedDomains, 'isRestricted').mockRejectedValue(new Error('DynamoDB is unreachable'))
+      expect(await settlesBeforeFlush(() => handler(registrationEvent as any))).toBe(false)
     })
 
     it.each([
@@ -231,8 +246,7 @@ describe('registration hook', () => {
       const response = await handler(withLocale('fr_FR') as any)
       expect(response.statusCode).toBe(200)
       expect(bodyOf(response)).toStrictEqual(tryAgainBody(FR_TRY_AGAIN_ERROR))
-      expect(rollbar.error)
-        .toHaveBeenCalledWith('registration hook Error', expect.any(Error), { lambdaEvent: withLocale('fr_FR') })
+      expect(rollbar.error).toHaveBeenCalledExactlyOnceWith('registration hook Error', expect.any(Error))
     })
 
     it('should deny with the try again error when the body is null', async () => {
@@ -240,16 +254,22 @@ describe('registration hook', () => {
       const response = await handler(eventWithNullBody as any)
       expect(response.statusCode).toBe(200)
       expect(bodyOf(response)).toStrictEqual(tryAgainBody())
-      expect(rollbar.error).toHaveBeenCalledWith(
-        'registration hook Error',
-        expect.any(Error),
-        { lambdaEvent: eventWithNullBody }
-      )
+      expect(rollbar.error).toHaveBeenCalledExactlyOnceWith('registration hook Error', expect.any(Error))
     })
 
-    it('should still deny when Rollbar rejects', async () => {
+    it('should still deny when the error report throws', async () => {
       vi.spyOn(RestrictedDomains, 'isRestricted').mockRejectedValue(new Error('DynamoDB is unreachable'))
-      vi.mocked(rollbar.error).mockRejectedValue(new Error('Rollbar is down'))
+      vi.mocked(rollbar.error).mockImplementation(() => {
+        throw new Error('Rollbar is down')
+      })
+      const response = await handler(registrationEvent as any)
+      expect(response.statusCode).toBe(200)
+      expect(bodyOf(response)).toStrictEqual(tryAgainBody())
+    })
+
+    it('should still deny when the flush rejects', async () => {
+      vi.spyOn(RestrictedDomains, 'isRestricted').mockRejectedValue(new Error('DynamoDB is unreachable'))
+      vi.mocked(rollbar.flush).mockRejectedValue(new Error('Flightdeck is down'))
       const response = await handler(registrationEvent as any)
       expect(response.statusCode).toBe(200)
       expect(bodyOf(response)).toStrictEqual(tryAgainBody())
@@ -304,8 +324,8 @@ describe('registration hook', () => {
     // Okta waits 3 s for the hook. Answering in under 2.5 s leaves room for a cold
     // start and the network.
     const HOOK_BUDGET_MS = 2500
-    // The longest the handler can take: the lookup times out, then the Rollbar
-    // report is cut off.
+    // The longest the handler can take: the lookup times out, then the flush of
+    // the error report is cut off.
     const WORST_CASE_MS = CHECK_TIMEOUT_MS + ROLLBAR_WAIT_MS
 
     beforeEach(() => {
@@ -316,9 +336,9 @@ describe('registration hook', () => {
       expect(WORST_CASE_MS).toBeLessThan(HOOK_BUDGET_MS)
     })
 
-    it('should answer within 1,000 ms of a failure when Rollbar never calls back', async () => {
+    it('should answer within 1,000 ms of a failure when the SDK never calls back', async () => {
       vi.spyOn(RestrictedDomains, 'isRestricted').mockRejectedValue(new Error('DynamoDB is unreachable'))
-      vi.mocked(rollbar.error).mockReturnValue(never())
+      vi.mocked(rollbar.flush).mockImplementation(hungFlush)
       const { state, result } = startHandler(registrationEvent)
       await vi.advanceTimersByTimeAsync(1000)
       expect(state.settled).toBe(true)
@@ -327,7 +347,7 @@ describe('registration hook', () => {
 
     it('should answer by the lookup timeout plus the Rollbar wait when both hang', async () => {
       vi.spyOn(RestrictedDomains, 'isRestricted').mockReturnValue(never())
-      vi.mocked(rollbar.error).mockReturnValue(never())
+      vi.mocked(rollbar.flush).mockImplementation(hungFlush)
       const { state, result } = startHandler(registrationEvent)
       await vi.advanceTimersByTimeAsync(WORST_CASE_MS - 1)
       expect(state.settled).toBe(false)
@@ -359,10 +379,11 @@ describe('registration hook', () => {
       expect(vi.getTimerCount()).toBe(0)
     })
 
-    it('should leave no timer pending after a failure that Rollbar acknowledges', async () => {
+    it('should leave no timer pending after a failure whose report has sent', async () => {
       vi.spyOn(RestrictedDomains, 'isRestricted').mockRejectedValue(new Error('DynamoDB is unreachable'))
-      vi.mocked(rollbar.error).mockResolvedValue(undefined)
+      vi.mocked(rollbar.flush).mockImplementation(quickFlush)
       await handler(registrationEvent as any)
+      expect(rollbar.flush).toHaveBeenCalledWith(ROLLBAR_WAIT_MS)
       expect(vi.getTimerCount()).toBe(0)
     })
   })
@@ -446,8 +467,7 @@ describe('registration hook', () => {
         name: 'Error',
         error: 'Restricted domains table has no refresh marker (#refresh). It may be empty or never refreshed.'
       })
-      expect(rollbar.error)
-        .toHaveBeenCalledWith('registration hook Error', expect.any(Error), { lambdaEvent: event })
+      expect(rollbar.error).toHaveBeenCalledExactlyOnceWith('registration hook Error', expect.any(Error))
     })
 
     it('should still deny a listed domain when the table has no refresh marker', async () => {

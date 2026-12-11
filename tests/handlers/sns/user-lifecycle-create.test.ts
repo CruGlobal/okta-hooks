@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { handler } from '@/handlers/sns/user-lifecycle-create.js'
 import rollbar from '@/config/rollbar.js'
+import { settlesBeforeFlush } from '../../mocks/rollbar.js'
 import { Client, mockGetUser, mockUpdateUser, mockUnassignUserFromGroup } from '../../mocks/okta-sdk-nodejs.js'
 import GUID from '@/models/guid.js'
 
@@ -103,7 +104,30 @@ describe('user.lifecycle.create SNS message', () => {
   it('should return an error', async () => {
     mockGetUser.mockRejectedValue(new Error('Ohh noes!!'))
     await expect(handler(created as any)).rejects.toThrow('Ohh noes!!')
-    expect(rollbar.error).toHaveBeenCalled()
+    // The Okta user id, not the event, which carries the person's profile.
+    expect(rollbar.error).toHaveBeenCalledExactlyOnceWith(
+      'user.lifecycle.create Error',
+      expect.any(Error),
+      { oktaUserId: '00uo1red47olcenOx0h7' }
+    )
+    expect(rollbar.flush).toHaveBeenCalledAfter(vi.mocked(rollbar.error))
+  })
+
+  it('waits for the error report to send before it rethrows', async () => {
+    mockGetUser.mockRejectedValue(new Error('Ohh noes!!'))
+    expect(await settlesBeforeFlush(() => handler(created as any))).toBe(false)
+  })
+
+  it('flushes on success too, for a report Global Registry made on the way', async () => {
+    mockCreateOrUpdateProfile.mockResolvedValue(false)
+    mockGetUser.mockResolvedValue({ status: 'ACTIVE', profile: { theKeyGuid: '58ae8a88-878c-47a8-a22e-543665b7fe33' } })
+    expect(await settlesBeforeFlush(() => handler(created as any))).toBe(false)
+    expect(mockCreateOrUpdateProfile).toHaveBeenCalled()
+  })
+
+  it('reports no Okta user id when the message cannot be read', async () => {
+    await expect(handler({ Records: [{ Sns: { Message: 'not json' } }] } as any)).rejects.toThrow()
+    expect(rollbar.error).toHaveBeenCalledWith('user.lifecycle.create Error', expect.any(Error), { oktaUserId: undefined })
   })
 })
 

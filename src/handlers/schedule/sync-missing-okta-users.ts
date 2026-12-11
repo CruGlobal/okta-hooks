@@ -4,7 +4,7 @@ import rollbar from '../../config/rollbar.js'
 import { SNSClient, PublishCommand } from '@aws-sdk/client-sns'
 import redactError from '../../utils/redact-error.js'
 
-export const handler = async (lambdaEvent: ScheduledEvent): Promise<void> => {
+export const handler = async (_lambdaEvent: ScheduledEvent): Promise<void> => {
   const okta = new Client({ cacheMiddleware: null })
   const sns = new SNSClient({ region: 'us-east-1' })
   try {
@@ -41,7 +41,8 @@ export const handler = async (lambdaEvent: ScheduledEvent): Promise<void> => {
   } catch (error) {
     // Strip credentials before anything serialises this error: the rethrow below
     // reaches the Lambda runtime's log line, which the Datadog extension ships.
-    await rollbar.error('sync-missing-okta-users Error', redactError(error) as Error, { lambdaEvent })
+    rollbar.error('sync-missing-okta-users Error', redactError(error) as Error)
+    await rollbar.flush()
     throw error
   }
 }

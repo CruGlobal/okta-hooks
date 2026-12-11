@@ -3,6 +3,7 @@ import { handler } from '@/handlers/schedule/sync-missing-okta-users.js'
 import { Client, mockListGroupUsers, setUsers } from '../../mocks/okta-sdk-nodejs.js'
 import { mockSNSSend, PublishCommand } from '../../mocks/aws-sdk-v3.js'
 import rollbar from '@/config/rollbar.js'
+import { settlesBeforeFlush } from '../../mocks/rollbar.js'
 
 vi.mock('@/config/rollbar.js')
 vi.mock('@okta/okta-sdk-nodejs', async () => {
@@ -70,6 +71,14 @@ describe('sync-missing-okta-users handler', () => {
       each: vi.fn().mockRejectedValue(new Error('Ohh noes!!'))
     }))
     await expect(handler({} as any)).rejects.toThrow('Ohh noes!!')
-    expect(rollbar.error).toHaveBeenCalled()
+    expect(rollbar.error).toHaveBeenCalledExactlyOnceWith('sync-missing-okta-users Error', expect.any(Error))
+    expect(rollbar.flush).toHaveBeenCalledAfter(vi.mocked(rollbar.error))
+  })
+
+  it('should wait for the error report to send before it rethrows', async () => {
+    mockListGroupUsers.mockImplementation(() => ({
+      each: vi.fn().mockRejectedValue(new Error('Ohh noes!!'))
+    }))
+    expect(await settlesBeforeFlush(() => handler({} as any))).toBe(false)
   })
 })
